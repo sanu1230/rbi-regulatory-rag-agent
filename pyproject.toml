@@ -1,17 +1,47 @@
 [project]
-name = "ai-assistant-rbi-compliance"
+name = "rbi-regulatory-rag-agent"
 version = "0.1.0"
-description = "Add your description here"
+description = "Agentic RAG over RBI regulations with cited, verified answers"
 readme = "README.md"
 authors = [
     { name = "Santosh Kamble", email = "sanu12300@gmail.com" }
 ]
-requires-python = ">=3.12"
-dependencies = []
+requires-python = ">=3.11"
+dependencies = [
+    "anthropic>=2.14.0",
+    "chromadb>=1.5.9",
+    "google-genai>=3.6.1",
+    "langchain-anthropic>=1.7.13",
+    "langchain-core>=1.8.5",
+    "langchain-google-genai>=4.5.3",
+    "langchain-groq>=1.2.1",
+    "langgraph>=1.2.24",
+    "langsmith>=0.16.2",
+    "llama-index-core>=0.14.26",
+    "numpy>=2.4.6",
+    "openpyxl>=3.1.5",
+    "pandas>=3.1.1",
+    "pymupdf>=2.2",
+    "pytest>=9.2.0",
+    "python-dotenv>=1.2.4",
+    "ragas>=0.4.4",
+    "rank-bm25>=0.2.2",
+    "sentence-transformers>=6.3.0",
+    "streamlit>=1.67.0",
+    "torch>=2.15.0",
+    "transformers>=5.24.1",
+]
 
 [project.scripts]
-ai-assistant-rbi-compliance = "ai_assistant_rbi_compliance:main"
+rbi-index = "rbi_regulatory_rag_agent.indexing_pipeline:main"
+rbi-ask = "rbi_regulatory_rag_agent.service:main"
 
 [build-system]
-requires = ["uv_build>=0.13.6,<0.14.0"]
-build-backend = "uv_build"
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[dependency-groups]
+dev = []
+
+[tool.setuptools.packages.find]
+where = ["src"]

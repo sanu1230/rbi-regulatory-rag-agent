@@ -1,0 +1,33 @@
+# Install with:  pip install -r requirements.txt   (or: pip install -e .  which also installs the package)
+
+# Ingestion, chunking, embeddings, retrieval
+pymupdf>=2.2
+llama-index-core>=0.14.26
+sentence-transformers>=6.3.0
+torch>=2.15.0
+transformers>=5.24.1
+chromadb>=1.5.9
+rank-bm25>=0.2.2
+numpy>=2.4.6
+pandas>=3.1.1
+openpyxl>=3.1.5
+
+# LLM orchestration and providers
+langchain-core>=1.8.5
+langgraph>=1.2.24
+langchain-groq>=1.2.1
+langchain-google-genai>=4.5.3
+langchain-anthropic>=1.7.13
+google-genai>=3.6.1
+python-dotenv>=1.2.4
+
+# User interface
+streamlit>=1.67.0
+
+# Evaluation and observability
+ragas>=0.4.4
+anthropic>=2.14.0
+langsmith>=0.16.2
+
+# Testing
+pytest>=9.2.0
