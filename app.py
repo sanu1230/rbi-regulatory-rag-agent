@@ -7,7 +7,9 @@ the same entry point the CLI and a future API use. The service (vector index, em
 LLM clients, circuit breaker) is created once per server process with st.cache_resource, so
 only the first question pays the start-up cost.
 """
-from datetime import datetime
+import os
+import threading
+from datetime import date, datetime
 
 import streamlit as st
 
@@ -31,6 +33,31 @@ EXAMPLES = [
 def get_service():
     import rbi_regulatory_rag_agent.service as svc
     return svc.RBIRegulatoryService()
+
+
+# Public-demo cost guard: questions per day across ALL users of this server process (0 = unlimited).
+# Set in the hosting environment, e.g. DAILY_QUESTION_LIMIT=200. The provider's own spending limit is the
+# hard backstop; this counter resets if the container restarts.
+DAILY_QUESTION_LIMIT = int(os.getenv("DAILY_QUESTION_LIMIT", "0"))
+
+
+@st.cache_resource
+def _daily_counter() -> dict:
+    return {"day": date.today(), "count": 0, "lock": threading.Lock()}
+
+
+def take_question_slot() -> bool:
+    """Count one question against today's limit; False when the limit is reached."""
+    if DAILY_QUESTION_LIMIT <= 0:
+        return True
+    c = _daily_counter()
+    with c["lock"]:
+        if c["day"] != date.today():
+            c["day"], c["count"] = date.today(), 0
+        if c["count"] >= DAILY_QUESTION_LIMIT:
+            return False
+        c["count"] += 1
+        return True
 
 
 def now() -> str:
@@ -134,6 +161,10 @@ def main() -> None:
 
     question = st.chat_input("Ask a question about RBI regulations") or st.session_state.pop("pending", None)
     if not question:
+        return
+    if not take_question_slot():
+        st.warning(f"The public demo's daily limit of {DAILY_QUESTION_LIMIT} questions has been reached. "
+                   "Please try again tomorrow.")
         return
 
     with st.chat_message("user"):

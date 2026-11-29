@@ -1,0 +1,23 @@
+# Keep secrets, local environments and anything not needed at runtime out of the image / build upload.
+.env
+.env.*
+.venv/
+.git/
+**/__pycache__/
+*.py[oc]
+*.egg-info/
+.pytest_cache/
+.vscode/
+.claude/
+.agents/
+
+# Not needed to run the app
+tests/
+eval/
+docs/
+
+# Local caches: only cache/vector_store and cache/pipeline_run_manifest.json go into the image
+cache/ingest_cache.json
+cache/chunks_cache_*.json
+cache/embeddings_cache_*.json
+cache/governance_log.jsonl
