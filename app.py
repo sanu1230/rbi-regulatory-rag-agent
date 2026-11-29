@@ -8,8 +8,10 @@ LLM clients, circuit breaker) is created once per server process with st.cache_r
 only the first question pays the start-up cost.
 """
 import os
+import re
 import threading
 from datetime import date, datetime
+from pathlib import Path
 
 import streamlit as st
 
@@ -27,6 +29,41 @@ EXAMPLES = [
     "Compare KYC periodic updation with digital lending disclosure rules",
     "What must a Key Fact Statement contain for digital loans?",
 ]
+
+
+# Readable citation produced by the verifier: [file.pdf p.12-13]
+CITATION_TAG = re.compile(r"\[([^\[\]]+?\.pdf) p\.(\d+)-(\d+)\]")
+
+
+def number_citations(answer: str) -> tuple[str, list[tuple[str, int, int]]]:
+    """Replace each [file p.a-b] tag with a numbered marker [1], [2]... (same source = same number).
+    Returns the display text and the sources in marker order."""
+    order: dict[tuple[str, int, int], int] = {}
+
+    def marker(m: re.Match) -> str:
+        key = (m.group(1).strip(), int(m.group(2)), int(m.group(3)))
+        order.setdefault(key, len(order) + 1)
+        return f"**[{order[key]}]**"
+
+    text = CITATION_TAG.sub(marker, answer).replace("]****[", "]** **[")  # [1] [2], not [1][2]
+    return text, list(order)
+
+
+def corpus_folder() -> Path:
+    from rbi_regulatory_rag_agent.config import DATA_FOLDER  # light import: paths only
+    return Path(DATA_FOLDER)
+
+
+@st.cache_data(show_spinner=False)
+def document_library() -> list[dict]:
+    """Every PDF in the corpus with its page count and size (cached per server process)."""
+    import pymupdf
+    docs = []
+    for pdf in sorted(corpus_folder().glob("*.pdf")):
+        with pymupdf.open(pdf) as d:
+            pages = d.page_count
+        docs.append({"Document": pdf.name, "Pages": pages, "Size (MB)": round(pdf.stat().st_size / 1e6, 1)})
+    return docs
 
 
 @st.cache_resource(show_spinner="Loading the index and models (first start only, about 20s)...")
@@ -71,7 +108,25 @@ def render_answer(r: dict, answered_at: str | None = None) -> None:
     elif not r["grounded"]:
         st.warning(r["answer"])
     else:
-        st.markdown(r["answer"])
+        text, sources = number_citations(r["answer"])
+        st.markdown(text)
+        if sources:
+            lines = [f"[{i}] {f}, pages {a}-{b}" if a != b else f"[{i}] {f}, page {a}"
+                     for i, (f, a, b) in enumerate(sources, start=1)]
+            st.markdown("**Sources**  \n" + "  \n".join(lines))
+            passages = [(i, f, a, b, c) for i, (f, a, b) in enumerate(sources, start=1)
+                        for c in r.get("contexts", []) if c["source_file"] == f
+                        and c["page_start"] <= a and b <= c["page_end"]]
+            if passages:
+                with st.expander("Show source passages"):
+                    shown = set()
+                    for i, f, a, b, c in passages:
+                        if i in shown:
+                            continue
+                        shown.add(i)
+                        st.markdown(f"**[{i}] {f}, pages {c['page_start']}-{c['page_end']}**")
+                        excerpt = " ".join(c["text"].split())
+                        st.caption(excerpt[:900] + (" ..." if len(excerpt) > 900 else ""))
 
     meta = [
         ":green[grounded]" if r["grounded"] else ":red[not grounded]",
@@ -86,10 +141,6 @@ def render_answer(r: dict, answered_at: str | None = None) -> None:
 
     if r.get("index_warning"):
         st.info(r["index_warning"])
-    if r["citations"]:
-        with st.expander(f"Sources ({len(r['citations'])})"):
-            for c in r["citations"]:
-                st.markdown(f"- **{c['source_file']}**, pages {c['page_start']}-{c['page_end']}")
     if r["tool_calls"]:
         with st.expander(f"Agent tool calls ({len(r['tool_calls'])})"):
             for step in r["tool_calls"]:
@@ -130,6 +181,18 @@ def sidebar(service) -> str:
     return mode
 
 
+def documents_tab() -> None:
+    """The corpus behind every answer: list + download, so users can read a regulation and ask about it."""
+    docs = document_library()
+    st.markdown(f"Answers come only from these **{len(docs)} regulatory documents**. Download one, read it, "
+                "then come back to the **Ask** tab with your own questions.")
+    choice = st.selectbox("Choose a document to download", [d["Document"] for d in docs], key="doc_choice")
+    pdf = corpus_folder() / choice
+    st.download_button("Download PDF", data=pdf.read_bytes(), file_name=choice, mime="application/pdf",
+                       key="download_pdf")
+    st.dataframe(docs, hide_index=True, use_container_width=True)
+
+
 def main() -> None:
     st.title("RBI Regulatory RAG Agent")
     st.caption("Ask about RBI regulations. Answers are cited and verified against the source documents.")
@@ -143,44 +206,50 @@ def main() -> None:
 
     mode = sidebar(service)
     history = st.session_state.setdefault("history", [])
+    ask_tab, docs_tab = st.tabs(["Ask", f"Documents ({len(document_library())})"])
 
-    if not history:
-        st.markdown("**Try an example:**")
-        cols = st.columns(len(EXAMPLES))
-        for col, example in zip(cols, EXAMPLES):
-            if col.button(example, use_container_width=True):
-                st.session_state.pending = example
-                st.rerun()
+    with docs_tab:
+        documents_tab()
 
-    for turn in history:
-        with st.chat_message("user"):
-            st.markdown(turn["question"])
-            st.caption(f"sent {turn['sent_at']}")
-        with st.chat_message("assistant"):
-            render_answer(turn["response"], turn["answered_at"])
-
+    # The chat input stays outside the tabs so it is always pinned at the bottom of the page.
     question = st.chat_input("Ask a question about RBI regulations") or st.session_state.pop("pending", None)
-    if not question:
-        return
-    if not take_question_slot():
-        st.warning(f"The public demo's daily limit of {DAILY_QUESTION_LIMIT} questions has been reached. "
-                   "Please try again tomorrow.")
-        return
 
-    with st.chat_message("user"):
-        st.markdown(question)
-        sent_at = now()
-        st.caption(f"sent {sent_at}")
-    with st.chat_message("assistant"):
-        with st.spinner("Searching the RBI corpus..."):
-            try:
-                response = service.ask(question, mode=mode).to_dict()
-            except ValueError as exc:  # empty question / bad mode
-                st.error(str(exc))
-                return
-        answered_at = now()
-        render_answer(response, answered_at)
-    history.append({"question": question, "response": response, "sent_at": sent_at, "answered_at": answered_at})
+    with ask_tab:
+        if not history and not question:
+            st.markdown("**Try an example:**")
+            cols = st.columns(len(EXAMPLES))
+            for col, example in zip(cols, EXAMPLES):
+                if col.button(example, use_container_width=True):
+                    st.session_state.pending = example
+                    st.rerun()
 
+        for turn in history:
+            with st.chat_message("user"):
+                st.markdown(turn["question"])
+                st.caption(f"sent {turn['sent_at']}")
+            with st.chat_message("assistant"):
+                render_answer(turn["response"], turn["answered_at"])
+
+        if not question:
+            return
+        if not take_question_slot():
+            st.warning(f"The public demo's daily limit of {DAILY_QUESTION_LIMIT} questions has been reached. "
+                       "Please try again tomorrow.")
+            return
+
+        with st.chat_message("user"):
+            st.markdown(question)
+            sent_at = now()
+            st.caption(f"sent {sent_at}")
+        with st.chat_message("assistant"):
+            with st.spinner("Searching the RBI corpus..."):
+                try:
+                    response = service.ask(question, mode=mode).to_dict()
+                except ValueError as exc:  # empty question / bad mode
+                    st.error(str(exc))
+                    return
+            answered_at = now()
+            render_answer(response, answered_at)
+        history.append({"question": question, "response": response, "sent_at": sent_at, "answered_at": answered_at})
 
 main()

@@ -64,3 +64,18 @@ def test_mode_selection_is_passed_to_service(fake):
     at.sidebar.radio[0].set_value("agent").run()
     at.chat_input[0].set_value("Compare KYC and lending").run()
     assert fake.asked[-1] == ("Compare KYC and lending", "agent")
+
+
+def test_citations_are_numbered_with_a_sources_list(fake):
+    at = start()
+    at.chat_input[0].set_value("What is the KYC timeline?").run()
+    texts = [m.value for m in at.markdown]
+    assert any("Every 2 years for high-risk customers **[1]**" in t for t in texts)  # tag replaced by marker
+    assert any(t.startswith("**Sources**") and "[1] KYC.pdf, pages 39-40" in t for t in texts)
+
+
+def test_documents_tab_lists_corpus_with_download(fake):
+    at = start()
+    assert len(at.tabs) == 2 and at.tabs[1].label.startswith("Documents (48)")
+    assert len(at.selectbox[0].options) == 48
+    assert at.get("download_button"), "download button missing"
