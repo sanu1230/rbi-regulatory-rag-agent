@@ -305,3 +305,11 @@ python eval/run_eval.py --run haiku_100 --sample --budget 0.80
 ---
 
 
+<!-- 
+$RG  = "rg-rbi-rag"
+$LOC = "centralindia"
+$ACR = "rbiragsk2026"
+$ENV = "cae-rbi-rag"
+$APP = "rbi-rag-agent" 
+-->
+

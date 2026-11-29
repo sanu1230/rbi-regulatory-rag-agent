@@ -1,7 +1,6 @@
 # RBI Regulatory RAG Agent - Streamlit app image.
-# The prebuilt index (cache/vector_store + manifest), the corpus PDFs and the embedding model are baked in,
-# so the container starts without re-indexing or downloading anything.
-# Build the index locally first:  python -m rbi_regulatory_rag_agent.indexing_pipeline
+# Self-contained: the image builds its own search index from the corpus PDFs at build time, so it can be
+# built anywhere from the repository alone (GitHub Actions, a laptop, a cloud builder). No local cache needed.
 
 FROM python:3.11-slim
 
@@ -25,10 +24,13 @@ RUN pip install --no-deps -e .
 # Download the embedding model at build time, not on first request.
 RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-small-en-v1.5')"
 
-COPY app.py ./
+# Build the index (ingest -> chunk -> embed -> ChromaDB -> manifest) inside the image.
+# No LLM or API key is used here. Intermediate caches are removed afterwards to keep the image smaller.
 COPY regulatory_corpus ./regulatory_corpus
-COPY cache/vector_store ./cache/vector_store
-COPY cache/pipeline_run_manifest.json ./cache/pipeline_run_manifest.json
+RUN python -m rbi_regulatory_rag_agent.indexing_pipeline --force \
+    && rm -f cache/ingest_cache.json cache/chunks_cache_*.json cache/embeddings_cache_*.json
+
+COPY app.py ./
 
 EXPOSE 8501
 CMD ["streamlit", "run", "app.py", "--server.port=8501", "--server.address=0.0.0.0", "--server.headless=true"]

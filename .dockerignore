@@ -1,8 +1,9 @@
-# Keep secrets, local environments and anything not needed at runtime out of the image / build upload.
+# Keep secrets, local environments and anything not needed at runtime out of the image.
 .env
 .env.*
 .venv/
 .git/
+.github/
 **/__pycache__/
 *.py[oc]
 *.egg-info/
@@ -15,9 +16,7 @@
 tests/
 eval/
 docs/
+azure_deployment_steps.csv
 
-# Local caches: only cache/vector_store and cache/pipeline_run_manifest.json go into the image
-cache/ingest_cache.json
-cache/chunks_cache_*.json
-cache/embeddings_cache_*.json
-cache/governance_log.jsonl
+# The image builds its own index; local caches are never copied in
+cache/
