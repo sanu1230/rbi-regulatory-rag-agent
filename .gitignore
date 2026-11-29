@@ -27,3 +27,6 @@ wheels/
 .agents/
 .claude/
 .pytest_cache/
+
+# Local-only documents (not published)
+docs/

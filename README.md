@@ -6,11 +6,10 @@ An agentic RAG assistant that answers questions on RBI and NBFC regulations with
 
 **Live app:** [rbi-rag-agent.jollybush-302fda39.centralindia.azurecontainerapps.io](https://rbi-rag-agent.jollybush-302fda39.centralindia.azurecontainerapps.io) (Azure Container Apps; the first load after an idle period takes up to a minute)
 
-This README is the full reference for the project: what each stage does, how it is configured, how it is evaluated, tested and deployed, and where to extend it. Related files:
+This README is the full reference for the project: what each stage does, how it is configured, and how it is evaluated, tested and deployed. Related files:
 
 | File | Purpose |
 | --- | --- |
-| `docs/Technical_Design_and_Operations_Guide.docx` | The same design in Word format, for handing to a technical reader |
 | `azure_deployment_steps.csv` | Every Azure deployment step as a checklist (command, why, expected result, status) |
 
 ---
@@ -445,7 +444,6 @@ rbi-regulatory-rag-agent/
   pyproject.toml, requirements.txt
   README.md                    this reference
   azure_deployment_steps.csv   Azure deployment checklist
-  docs/Technical_Design_and_Operations_Guide.docx
   src/rbi_regulatory_rag_agent/
     config.py                  all settings
     indexing_pipeline.py       offline: change detection, build, manifest
