@@ -4,6 +4,8 @@ An agentic RAG assistant that answers questions on RBI and NBFC regulations with
 
 **Headline results:** 94.2% page hit on 240 golden questions · faithfulness 0.91 · about 1.9 s per answer · about $0.45 per 1,000 questions.
 
+**Live app:** [rbi-rag-agent.jollybush-302fda39.centralindia.azurecontainerapps.io](https://rbi-rag-agent.jollybush-302fda39.centralindia.azurecontainerapps.io) (Azure Container Apps; the first load after an idle period takes up to a minute)
+
 This README is the full reference for the project: what each stage does, how it is configured, how it is evaluated, tested and deployed, and where to extend it. Related files:
 
 | File | Purpose |
@@ -29,7 +31,7 @@ This README is the full reference for the project: what each stage does, how it 
 13. [Configuration reference](#13-configuration-reference)
 14. [Project structure](#14-project-structure)
 15. [Local setup and how to run](#15-local-setup-and-how-to-run)
-16. [Cloud setup: Azure and CI with GitHub Actions](#16-cloud-setup-azure-and-ci-with-github-actions)
+16. [Cloud deployment: Azure Container Apps with CI on GitHub Actions](#16-cloud-deployment-azure-container-apps-with-ci-on-github-actions)
 17. [Tech stack](#17-tech-stack)
 
 ---
@@ -272,12 +274,18 @@ RunnableBranch(
 
 ## 9. Stage 7: User interface
 
-`app.py` is a Streamlit chat app over `service.ask()`; run it with `streamlit run app.py` (http://localhost:8501).
+`app.py` is a Streamlit app over `service.ask()`; run it locally with `streamlit run app.py` (http://localhost:8501). The deployed version is the [live app](https://rbi-rag-agent.jollybush-302fda39.centralindia.azurecontainerapps.io).
 
-- The service is created once per server process with `st.cache_resource`; heavy imports happen inside that loader, so the page draws immediately. The first question after start-up waits about 20 s for model loading.
+- **Ask tab:** chat with three example questions. Each answer shows:
+    - numbered citation markers in the text (**[1]**, **[2]**, the same source keeps the same number);
+    - a **Sources** list under the answer (`[1] 01_KYC_Master_Direction_2016.pdf, pages 39-40`);
+    - **Show source passages**: the exact excerpt each citation points to;
+    - grounded or not, path and model, LLM calls, latency, sent and answered times;
+    - the agent's tool calls, and the failing citations when an answer is refused.
+- **Documents tab:** the 48 regulatory documents behind every answer, with page counts and sizes, and a **Download PDF** button, so users can read a regulation and come back with their own questions.
 - **Sidebar:** routing mode (Auto, Fast path only, Agent only), index status (documents, chunks, build time, stale warning), clear conversation.
-- **Per answer:** grounded or not, path and model, LLM calls, latency, sent and answered times, an expandable list of sources, agent tool calls, and the failing citations when refused.
-- **Public-demo cost guard:** `DAILY_QUESTION_LIMIT` (environment variable, default 0 = unlimited) caps questions per day across all users of a server process; when reached, users see a "try again tomorrow" message. The counter resets if the container restarts, so the provider's own spending limit is the hard backstop.
+- **Start-up:** the service is created once per server process with `st.cache_resource`; heavy imports happen inside that loader, so the page draws immediately. The first question after start-up waits for model loading.
+- **Public-demo cost guard:** `DAILY_QUESTION_LIMIT` (environment variable, default 0 = unlimited) caps questions per day across all users of a server process; when it is reached, users see a "try again tomorrow" message. The provider's own spending limit is the hard backstop.
 
 ---
 
@@ -365,7 +373,7 @@ python eval/run_eval.py --run haiku_100 --sample --budget 0.80
 
 ## 12. Stage 9: Testing
 
-`pytest -v` runs **89 unit tests** offline in about 20–40 seconds with no API calls. `tests/conftest.py` provides a 3-chunk in-memory ChromaDB collection and a fake embedder; LLM behaviour is replaced by a scripted fake chat model (or LangChain's `FakeListChatModel`) that returns pre-written replies, including bad citations, unknown tools, malformed output and outages. The same tests run in GitHub Actions on every push.
+`pytest -v` runs **91 unit tests** offline in about 20–40 seconds with no API calls. `tests/conftest.py` provides a 3-chunk in-memory ChromaDB collection and a fake embedder; LLM behaviour is replaced by a scripted fake chat model (or LangChain's `FakeListChatModel`) that returns pre-written replies, including bad citations, unknown tools, malformed output and outages. The same tests run in GitHub Actions on every push.
 
 | File | Tests | Protects |
 | --- | --- | --- |
@@ -378,7 +386,7 @@ python eval/run_eval.py --run haiku_100 --sample --budget 0.80
 | `test_indexing_pipeline.py` | 7 | Change detection and rebuild rules |
 | `test_query_pipeline.py` | 6 | Fast path, rewrite and retry, refusal, PII before search |
 | `test_retriever.py` | 4 | Hybrid search, RRF, tokenisation, filters |
-| `test_app.py` | 3 | Streamlit UI via `AppTest` |
+| `test_app.py` | 5 | Streamlit UI via `AppTest`: page load, answer with metrics, routing mode, numbered citations and Sources list, Documents tab with download |
 
 ```powershell
 pytest -v                            # all tests, one line each
@@ -457,7 +465,7 @@ rbi-regulatory-rag-agent/
     run_eval.py                RAGAS evaluation (Claude Haiku judge)
     generate_golden_set.py, validate_golden_set.py
     results/<run>/             per-run answers, scores, summaries (gitignored)
-  tests/                       89 offline unit tests
+  tests/                       91 offline unit tests
   regulatory_corpus/           the 48 PDFs
   cache/                       index, caches, manifest, audit log (gitignored)
 ```
@@ -494,24 +502,30 @@ Remove-Item Env:PRIMARY_LLM_PROVIDER, Env:LLM_MODEL_NAME, Env:FALLBACK_LLM_PROVI
 
 ---
 
-## 16. Cloud setup: Azure and CI with GitHub Actions
+## 16. Cloud deployment: Azure Container Apps with CI on GitHub Actions
 
-The application is packaged as a Docker image. GitHub Actions builds the image on every push to `main` and pushes it to an Azure Container Registry (ACR). This section lists every command used, in order, so the setup can be rebuilt from scratch. The full checklist with expected results is in `azure_deployment_steps.csv`.
+The application is packaged as a Docker image. GitHub Actions builds the image on every push to `main` and pushes it to Azure Container Registry (ACR); Azure Container Apps runs it at a public HTTPS address: [rbi-rag-agent.jollybush-302fda39.centralindia.azurecontainerapps.io](https://rbi-rag-agent.jollybush-302fda39.centralindia.azurecontainerapps.io). This section lists every command used, in order, so the deployment can be rebuilt from scratch. The full checklist with expected results is in `azure_deployment_steps.csv`.
 
 ```
 developer: git commit + git push to main
       │
       ▼
 GitHub Actions (.github/workflows/build.yml) on GitHub's free runner
-  job "test":            install dependencies ─▶ pytest (89 tests)
+  job "test":            install dependencies ─▶ pytest (91 tests)
   job "build-and-push":  docker build (installs deps, downloads the model, builds the index)
                          ─▶ push image to rbiragsk2026.azurecr.io/rbi-rag-agent:<commit-sha> and :latest
       │
       ▼
-Azure Container Registry (ACR)  ─ stores the image
+Azure Container Registry (ACR)  ─ stores the images
+      │
+      ▼  az containerapp update --image ...:<commit-sha>
+Azure Container Apps (rbi-rag-agent)  ─ runs the image: 1 vCPU / 2 GiB, scale 0-1,
+      │                                Claude Haiku 5.5, API key as a secret, 200 questions/day
+      ▼
+public URL  https://rbi-rag-agent.jollybush-302fda39.centralindia.azurecontainerapps.io
 ```
 
-Why the image is built on GitHub: Azure's own cloud build (ACR Tasks, `az acr build`) is not permitted on free-trial subscriptions. GitHub's hosted runners are free for public repositories and work with any Azure subscription; Azure stores the image.
+Why the image is built on GitHub: Azure's own cloud build (ACR Tasks, `az acr build`) is not permitted on free-trial subscriptions. GitHub's hosted runners are free for public repositories and work with any Azure subscription; Azure stores and runs the image.
 
 ### 16.1 Prerequisites
 
@@ -629,6 +643,108 @@ Every later `git push` to `main` repeats the same pipeline automatically: tests,
 
 ---
 
+### 16.8 Create the Container Apps environment and the app
+
+```powershell
+# Container Apps environment: network + logging space for the app.
+# A Log Analytics workspace for the app's logs is created automatically.
+az containerapp env create -g $RG -n $ENV -l $LOC
+# Expected: "provisioningState": "Succeeded", "workloadProfileType": "Consumption"
+
+# Read the Anthropic key from .env without printing it. Strip BOTH double and single quotes:
+# python-dotenv removes them for the local app, but a quoted value stored in Azure is rejected (401).
+$ANTHROPIC_KEY = ((Get-Content .env | Select-String '^ANTHROPIC_API_KEY').ToString() -split '=',2)[1].Trim().Trim('"').Trim("'")
+"length: $($ANTHROPIC_KEY.Length) | starts with: $($ANTHROPIC_KEY.Substring(0,7))"   # must start with sk-ant-
+
+# Registry password, so the app can pull the image
+$ACR_PWD = az acr credential show -n $ACR --query "passwords[0].value" -o tsv
+
+# Create the app from the image of a specific commit (traceable). Claude Haiku 5.5 only, no fallback.
+az containerapp create -g $RG -n $APP --environment $ENV `
+  --image "$ACR.azurecr.io/rbi-rag-agent:<commit-sha>" `
+  --registry-server "$ACR.azurecr.io" --registry-username $ACR --registry-password $ACR_PWD `
+  --target-port 8501 --ingress external `
+  --cpu 1.0 --memory 2.0Gi --min-replicas 0 --max-replicas 1 `
+  --secrets anthropic-key=$ANTHROPIC_KEY `
+  --env-vars ANTHROPIC_API_KEY=secretref:anthropic-key `
+             PRIMARY_LLM_PROVIDER=anthropic LLM_MODEL_NAME=claude-haiku-5-5 `
+             FALLBACK_LLM_PROVIDER=none DAILY_QUESTION_LIMIT=200
+
+# Public address
+az containerapp show -g $RG -n $APP --query properties.configuration.ingress.fqdn -o tsv
+```
+
+| Setting | Value | Meaning |
+| --- | --- | --- |
+| `--target-port 8501 --ingress external` | Streamlit port, public | HTTPS address reachable from the internet |
+| `--cpu 1.0 --memory 2.0Gi` | 1 vCPU, 2 GiB | Enough for PyTorch, the embedding model and ChromaDB |
+| `--min-replicas 0 --max-replicas 1` | Scale to zero | No compute while idle; the first visitor after idle waits for start-up (up to a minute) |
+| `--secrets` + `secretref:` | `anthropic-key` | The API key is stored as a Container Apps secret, never in the image or repository |
+| `PRIMARY_LLM_PROVIDER`, `LLM_MODEL_NAME` | `anthropic`, `claude-haiku-5-5` | Override the code default (Groq) without changing code |
+| `FALLBACK_LLM_PROVIDER` | `none` | Only Claude Haiku is called |
+| `DAILY_QUESTION_LIMIT` | 200 | Public-demo cost guard |
+
+| Azure resource | Name |
+| --- | --- |
+| Container Apps environment | `cae-rbi-rag` (Consumption plan, Central India) |
+| Log Analytics workspace | created automatically with the environment |
+| Container App | `rbi-rag-agent` → [rbi-rag-agent.jollybush-302fda39.centralindia.azurecontainerapps.io](https://rbi-rag-agent.jollybush-302fda39.centralindia.azurecontainerapps.io) |
+
+### 16.9 Update the deployed app after a code change
+
+```powershell
+# 1. Push: GitHub Actions runs the tests and pushes a new image tagged with the commit SHA
+git add <files>
+git commit -m "<message>"
+git push
+gh run watch                                   # wait for the run to finish with a success mark
+
+# 2. Point the app at the new image: Container Apps creates a new revision and moves all traffic to it
+$SHA = git rev-parse HEAD
+az containerapp update -g $RG -n $APP --image "$ACR.azurecr.io/rbi-rag-agent:$SHA"
+
+# Check which image is live
+az containerapp revision list -g $RG -n $APP --query "[].{name:name, active:properties.active, traffic:properties.trafficWeight, image:properties.template.containers[0].image}" -o table
+```
+
+To change a secret (e.g. a rotated API key), set it and restart the active revision:
+
+```powershell
+az containerapp secret set -g $RG -n $APP --secrets anthropic-key=$ANTHROPIC_KEY
+$REV = az containerapp revision list -g $RG -n $APP --query "[0].name" -o tsv
+az containerapp revision restart -g $RG -n $APP --revision $REV
+```
+
+### 16.10 Logs
+
+The app's console output (Streamlit start-up, warnings, LLM errors) is stored in the Log Analytics workspace of the environment. Query it with the `log-analytics` CLI extension, using the workspace's customer ID (`az containerapp env show -g $RG -n $ENV --query properties.appLogsConfiguration.logAnalyticsConfiguration.customerId -o tsv`):
+
+```powershell
+az extension add --name log-analytics
+$WS = az containerapp env show -g $RG -n $ENV --query properties.appLogsConfiguration.logAnalyticsConfiguration.customerId -o tsv
+az monitor log-analytics query -w $WS -o table --analytics-query "ContainerAppConsoleLogs_CL | where ContainerAppName_s == 'rbi-rag-agent' | where TimeGenerated > ago(1h) | project TimeGenerated, Log_s | order by TimeGenerated desc | take 50"
+```
+
+In the portal: Container App `rbi-rag-agent` → **Monitoring → Log stream** (live) or **Logs**.
+
+### 16.11 Cost and shutdown
+
+| Item | Cost |
+| --- | --- |
+| Container Apps | Free monthly grant per subscription: 180,000 vCPU-seconds, 360,000 GiB-seconds and 2 million requests (about 50 active hours at 1 vCPU / 2 GiB); scale-to-zero means no compute charge while idle |
+| Container registry (Basic) | Small daily charge, drawn from the free-trial credit |
+| Log Analytics | Small; the app logs very little |
+| GitHub Actions | Free on GitHub-hosted runners for public repositories |
+| Claude Haiku 5.5 | About $0.0005 per question (≈ $0.45 per 1,000); at most about $0.09 per day with the 200-question cap |
+
+On the free trial, Azure's spending limit disables resources when the credit or the trial period ends instead of charging a card; Anthropic API credit is prepaid, so requests stop when the balance reaches zero (with auto-reload off). Remove the whole deployment with one command; the code, Dockerfile and CI stay on GitHub for redeployment:
+
+```powershell
+az group delete -n $RG --yes      # deletes the app, environment, registry and logs
+```
+
+---
+
 ## 17. Tech stack
 
 | Area | Tools |
@@ -645,7 +761,7 @@ Every later `git push` to `main` repeats the same pipeline automatically: tests,
 | UI | Streamlit |
 | Testing | pytest |
 | Packaging and CI | Docker, GitHub Actions |
-| Cloud | Azure Container Registry, Azure Container Apps |
+| Cloud | Azure Container Registry, Azure Container Apps, Log Analytics |
 
 Minimum dependency versions are listed in `pyproject.toml` and `requirements.txt`.
 
