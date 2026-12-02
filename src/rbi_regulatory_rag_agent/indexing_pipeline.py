@@ -34,6 +34,8 @@ CHUNKERS = {
     "structure_aware": (structure_aware.chunk_corpus, CHUNKS_CACHE_PATH, EMBEDDINGS_CACHE_PATH),
     "llamaindex_recursive": (llamaindex_recursive.chunk_corpus, CHUNKS_CACHE_PATH_LLAMAINDEX, EMBEDDINGS_CACHE_PATH_LLAMAINDEX),
 }
+CHUNKER_VERSIONS = {"structure_aware": structure_aware.CHUNKER_VERSION,
+                    "llamaindex_recursive": llamaindex_recursive.CHUNKER_VERSION}
 
 
 # ---- change detection --------------------------------------------------------
@@ -58,16 +60,18 @@ def read_manifest(path: Path = INDEX_MANIFEST_PATH) -> dict | None:
         return json.load(handle)
 
 
-def detect_changes(manifest: dict | None, current: list[dict], strategy: str, embedding_model: str) -> dict:
-    """Compare the corpus and config against the last build. Pure function: no I/O."""
+def detect_changes(manifest: dict | None, current: list[dict], strategy: str, embedding_model: str,
+                   chunker_version: str | None = None) -> dict:
+    """Compare the corpus and config against the last build. Pure function: no I/O.
+    chunker_version (when given) makes a change to the chunking code itself trigger a rebuild."""
     if manifest is None:
         return {"needs_rebuild": True, "reason": "no index has been built yet",
                 "added": [s["source_file"] for s in current], "removed": [], "modified": [], "config_changed": []}
 
-    config_changed = [
-        key for key, value in (("chunker_strategy", strategy), ("embedding_model", embedding_model))
-        if manifest.get(key) != value
-    ]
+    checks = [("chunker_strategy", strategy), ("embedding_model", embedding_model)]
+    if chunker_version is not None:
+        checks.append(("chunker_version", chunker_version))
+    config_changed = [key for key, value in checks if manifest.get(key) != value]
 
     if "corpus_files" in manifest:
         old = {f["source_file"]: f["sha256"] for f in manifest["corpus_files"]}
@@ -95,7 +99,7 @@ def detect_changes(manifest: dict | None, current: list[dict], strategy: str, em
 def index_status(strategy: str = CHUNKER_STRATEGY) -> dict:
     """READ-ONLY summary of the index: when it was built, how big it is, and whether it is stale."""
     manifest = read_manifest()
-    changes = detect_changes(manifest, corpus_fingerprint(), strategy, EMBEDDING_MODEL_NAME)
+    changes = detect_changes(manifest, corpus_fingerprint(), strategy, EMBEDDING_MODEL_NAME, CHUNKER_VERSIONS[strategy])
     return {
         "built_at_utc": manifest.get("created_at_utc") if manifest else None,
         "document_count": manifest.get("corpus_file_count") if manifest else 0,
@@ -136,6 +140,7 @@ def write_manifest(strategy, records, chunks, embeddings, vector_count, path: Pa
     manifest = {
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
         "chunker_strategy": strategy,
+        "chunker_version": CHUNKER_VERSIONS[strategy],
         "embedding_model": EMBEDDING_MODEL_NAME,
         "llm_model_configured": LLM_MODEL_NAME,
         "corpus_file_count": len(corpus_files),

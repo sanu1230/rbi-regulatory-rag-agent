@@ -32,6 +32,14 @@ def test_config_change_forces_rebuild():
     assert result["needs_rebuild"] and result["config_changed"] == ["chunker_strategy"]
 
 
+def test_chunker_code_version_change_forces_rebuild():
+    m = manifest()
+    m["chunker_version"] = "1"
+    assert not ip.detect_changes(m, FILES, "structure_aware", "bge", "1")["needs_rebuild"]
+    result = ip.detect_changes(m, FILES, "structure_aware", "bge", "2")
+    assert result["needs_rebuild"] and result["config_changed"] == ["chunker_version"]
+
+
 def test_legacy_manifest_falls_back_to_aggregate_hash():
     legacy = manifest()
     del legacy["corpus_files"]

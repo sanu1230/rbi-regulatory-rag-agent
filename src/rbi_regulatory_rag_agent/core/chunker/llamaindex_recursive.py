@@ -25,6 +25,8 @@ from rbi_regulatory_rag_agent.core.chunker.common import (
     CHUNK_OVERLAP,
 )
 
+CHUNKER_VERSION = "1"  # bump when the splitting logic changes
+
 # Reuse the same size budget as structure_aware.py (chars, not LlamaIndex's
 # default tiktoken-token count) so the two strategies are comparable.
 SPLITTER = SentenceSplitter(
@@ -75,7 +77,7 @@ def chunk_document(records_for_one_doc: list[PageRecorder], pdf_path: Path) -> l
 def chunk_corpus(records: list[PageRecorder], folder: Path, cache_file: Path) -> list[Chunk]:
     """Chunk every ingested document (LlamaIndex strategy) and return a flat list of all chunks."""
     cached = load_cache(cache_file)
-    if cached is not None and chunk_cache_is_valid(cached, folder):
+    if cached is not None and chunk_cache_is_valid(cached, folder, cache_file, CHUNKER_VERSION):
         print("Loaded chunks from cache (llamaindex_recursive).")
         return cached
 
@@ -92,6 +94,6 @@ def chunk_corpus(records: list[PageRecorder], folder: Path, cache_file: Path) ->
         chunks.extend(chunk_document(pages, pdf_path))
 
     validate_chunks(chunks)
-    save_cache(chunks, cache_file)
+    save_cache(chunks, cache_file, CHUNKER_VERSION)
 
     return chunks

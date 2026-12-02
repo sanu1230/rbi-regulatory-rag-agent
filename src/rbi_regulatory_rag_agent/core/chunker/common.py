@@ -37,12 +37,25 @@ def group_by_document(records: list[PageRecorder]) -> dict[tuple[str, str], list
     return grouped
 
 
-def chunk_cache_is_valid(cached: list["Chunk"], folder: Path) -> bool:
-    """Validate both corpus files and the current source-specific chunk ID format."""
+def _meta_path(cache_file: Path) -> Path:
+    return Path(str(cache_file) + ".meta.json")
+
+
+def chunk_cache_is_valid(cached: list["Chunk"], folder: Path, cache_file: Path | None = None,
+                         version: str | None = None) -> bool:
+    """Validate the corpus files, the chunk ID format and, when given, the chunker version
+    (so a change to the chunking code invalidates chunks cut by the old code)."""
     from rbi_regulatory_rag_agent.core.ingest import cache_is_valid
 
     if not cached or not cache_is_valid(cached, folder):
         return False
+    if version is not None and cache_file is not None:
+        meta = _meta_path(cache_file)
+        try:
+            if json.loads(meta.read_text(encoding="utf-8")).get("chunker_version") != version:
+                return False
+        except (OSError, json.JSONDecodeError):
+            return False
 
     import hashlib
 
@@ -141,9 +154,12 @@ def validate_chunks(chunks: list[Chunk]) -> None:
             )
 
 
-def save_cache(chunks: list[Chunk], cache_file: Path) -> None:
-    """Saves a list of Chunk objects to a JSON cache file."""
+def save_cache(chunks: list[Chunk], cache_file: Path, version: str | None = None) -> None:
+    """Saves a list of Chunk objects to a JSON cache file (plus the chunker version, if given)."""
     cache_file = Path(cache_file)
+    if version is not None:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        _meta_path(cache_file).write_text(json.dumps({"chunker_version": version}), encoding="utf-8")
 
     cache_file.parent.mkdir(parents=True, exist_ok=True)
 
