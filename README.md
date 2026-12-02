@@ -2,7 +2,7 @@
 
 An agentic RAG assistant that answers questions on RBI and NBFC regulations with short, cited and verified answers, for bank and NBFC compliance teams.
 
-**Headline results:** 94.2% page hit on 240 golden questions · faithfulness 0.91 · about 1.9 s per answer · about $0.45 per 1,000 questions.
+**Headline results:** 97.9% document hit and 94.2% page hit on 240 golden questions · 97.3% of clauses kept whole by the chunker · faithfulness 0.91 · about 1.9 s per answer · about $0.45 per 1,000 questions.
 
 **Live app:** [rbi-rag-agent.jollybush-302fda39.centralindia.azurecontainerapps.io](https://rbi-rag-agent.jollybush-302fda39.centralindia.azurecontainerapps.io) (Azure Container Apps; the first load after an idle period takes up to a minute)
 
@@ -93,7 +93,7 @@ This README is the full reference for the project: what each stage does, how it 
 
 ## 3. Stage 1: Corpus
 
-48 regulatory PDFs: 2,127 pages, indexed as 3,156 chunks. Stored in `regulatory_corpus/` and committed to the repository.
+48 regulatory PDFs: 2,127 pages, indexed as 3,198 chunks. Stored in `regulatory_corpus/` and committed to the repository.
 
 | Group | Count | Examples |
 | --- | --- | --- |
@@ -112,16 +112,55 @@ To add, update or remove a regulation, change the files in `regulatory_corpus/` 
 
 | Step | Module | What it does | Output |
 | --- | --- | --- | --- |
-| 1. Change detection | `indexing_pipeline.py` | SHA-256 of every PDF is compared with the manifest of the last build, along with the chunker strategy and embedding model. No change: exit without touching the index. `--force` rebuilds regardless. | Rebuild decision + reason (files added / removed / modified, config changed) |
+| 1. Change detection | `indexing_pipeline.py` | SHA-256 of every PDF is compared with the manifest of the last build, along with the chunker strategy, the chunker code version and the embedding model. No change: exit without touching the index. `--force` rebuilds regardless. | Rebuild decision + reason (files added / removed / modified, config changed) |
 | 2. Ingestion | `core/ingest.py` | PyMuPDF extracts text page by page. Cleaning: Unicode NFKC, re-join hyphenated line breaks, collapse whitespace within lines but keep line breaks (clause numbers sit at line starts). Each page keeps `source_file`, `page_number`, modification time and `doc_id` (MD5 of the file). Validation flags empty pages and garbled characters. | 2,127 page records; `cache/ingest_cache.json` |
-| 3. Chunking | `core/chunker/structure_aware.py` | Splits on the document's own structure: CHAPTER / SECTION / PART / ANNEX headings, decimal clauses (`5.12`), numbered clauses (`13.`), lettered sub-clauses (`(a)`) and FAQ items (`Query 4`). Table-of-contents lines are skipped. A clause is never split. Units are packed up to 1,800 characters (about 450 tokens, under the embedding model's 512-token limit), with 200 characters reserved for a chapter/section breadcrumb prefixed to every chunk so it reads on its own. An oversized unit falls back to a fixed split with 150-character overlap. Chunk IDs are stable: `doc_id:source_key:n`. | 3,156 chunks with file and page range; `cache/chunks_cache_structure_aware.json` |
+| 3. Chunking | `core/chunker/structure_aware.py` | Finds clause starts from the document's own numbering at line starts, packs whole clauses into chunks of up to 1,800 characters with a heading breadcrumb, and splits a clause longer than that at sentence ends. See [Chunking in detail](#chunking-in-detail). | 3,198 chunks with file and page range; `cache/chunks_cache_structure_aware.json` (+ `.meta.json` with the chunker version) |
 | 4. Embedding | `core/embedder.py` | sentence-transformers encodes every chunk with `BAAI/bge-small-en-v1.5` (384 dimensions, CPU). Each embedding stores the SHA-256 of its chunk text; the cache is reused only when every chunk ID, text hash and the model name match. | Vectors; `cache/embeddings_cache_structure_aware.json` |
 | 5. Vector store | `core/vector_store.py` | The ChromaDB collection is deleted and recreated, then filled with IDs, vectors, chunk text and metadata (`doc_id`, `source_file`, `page_start`, `page_end`). Recreating avoids stale chunks when chunk IDs change. The count is validated. | `cache/vector_store/` (cosine distance) |
 | 6. Manifest | `indexing_pipeline.py` | Writes build metadata atomically (temp file, then rename). | `cache/pipeline_run_manifest.json` |
 
-**Manifest fields:** `created_at_utc`, `chunker_strategy`, `embedding_model`, `llm_model_configured`, `corpus_file_count`, `corpus_manifest_sha256`, `corpus_files` (per-file SHA-256), `page_record_count`, `chunk_count`, `embedding_count`, `vector_store_collection`, `vector_store_record_count`.
+**Manifest fields:** `created_at_utc`, `chunker_strategy`, `chunker_version`, `embedding_model`, `llm_model_configured`, `corpus_file_count`, `corpus_manifest_sha256`, `corpus_files` (per-file SHA-256), `page_record_count`, `chunk_count`, `embedding_count`, `vector_store_collection`, `vector_store_record_count`.
 
-**Alternative chunker:** `core/chunker/llamaindex_recursive.py` (LlamaIndex recursive splitting) is kept as a swappable option, selected with `CHUNKER_STRATEGY` in `config.py` or `--strategy`. `core/chunker/evaluate.py` compares the two.
+### Chunking in detail
+
+Chunking decides what the model can ever read: a chunk holding half a clause loses its condition or proviso. Structure comes only from the clause numbering in the body text, never from PDF bookmarks, which are often corrupted or sparse.
+
+**Algorithm (`core/chunker/structure_aware.py`, `CHUNKER_VERSION = "2"`):**
+1. **Line breaks are kept** at ingestion: a clause's own number starts a line; a reference to it sits mid-line.
+2. **Clause starts:** a line starting with a heading (`CHAPTER`, `SECTION`/`Section`, `PART`/`Part`, `ANNEX(URE)`/`Annex(ure)`), a decimal clause (`5.12`), a numbered clause (`13.`), a lettered or roman sub-clause (`(a)`, `(iv)`) or an FAQ item (`Query 4`).
+3. **Atomic units:** the text between two clause starts is one unit, tagged with the latest heading as its breadcrumb.
+4. **Packed bottom-up:** consecutive units are packed up to 1,600 characters (1,800 minus 200 for the breadcrumb); a heading change starts a new chunk; a unit that fits is never cut.
+5. **Prefix and pages:** each chunk is `<breadcrumb>: <body>` with its exact `page_start` / `page_end`. Chunk IDs are stable: `doc_id:source_key:n`.
+
+**Guards:**
+
+| Guard | Rule |
+| --- | --- |
+| Table of contents | A line ending in dot leaders and a page number, or followed within 2 lines by a bare number, is not a clause start |
+| Case-sensitive headings | Only `SECTION`/`Section` starts a heading, so a wrapped "section 31A" does not |
+| Wrapped cross-reference | No clause start when the previous line ends with clause, section, sub-section, paragraph, para, rule, regulation, item, chapter or annex ("...assigned to it in clause" / "(p) of sub-section (1)") |
+
+**Fallbacks:**
+
+| Situation | Handling |
+| --- | --- |
+| Text before the first clause | Kept as its own unit; no text is lost |
+| Document without headings | Split on clause numbering only; chunks have no breadcrumb |
+| One clause longer than 1,600 characters | Cut at the best natural break in a window of 40–100% of 1,560 characters: a line ending in `.`, `:` or `;`, then a sentence end (never after `Rs.`, `No.`, `i.e.`, `e.g.`, `viz.` or a number), then `; `, and only for one sentence longer than the window, a space. Each continuation starts with the previous piece's last sentence (up to 300 characters) and is labelled `<clause number> (continued):` |
+| Document with no structure | One long unit, split by the rule above into sentence-aligned, overlapping chunks |
+| Chunking code changed | `CHUNKER_VERSION` is stored next to the chunk cache and in the manifest; a new version re-chunks and rebuilds the index |
+
+**Measured on the 48 PDFs:**
+
+| Measure | Value |
+| --- | --- |
+| Clause units | 10,618 |
+| Units longer than the budget | 282 (2.7%), split into 791 pieces |
+| Chunks | 3,198; largest 1,772 characters (under bge's 512-token limit) |
+| Clause integrity (clauses fully inside one chunk) | 97.3% (LlamaIndex recursive chunker: 86.6%) |
+| Cuts inside over-long clauses at a line end, sentence end or semicolon | 86.2%; the rest are table-of-contents lists and single sentences longer than the window |
+
+**Alternative chunker:** `core/chunker/llamaindex_recursive.py` (LlamaIndex recursive splitting) is kept as a swappable option, selected with `CHUNKER_STRATEGY` in `config.py` or `--strategy`. `python -m rbi_regulatory_rag_agent.core.chunker.evaluate` compares the two.
 
 ```powershell
 python -m rbi_regulatory_rag_agent.indexing_pipeline            # build only if something changed
@@ -318,9 +357,9 @@ python -m rbi_regulatory_rag_agent.evaluation --dataset full --retrieval-mode de
 
 | Metric (top 5) | Dense only | Hybrid (BM25 + dense) |
 | --- | --- | --- |
-| Document hit rate | 95.0% | **97.1%** |
-| Page hit rate | 90.0% | **94.2%** |
-| MRR (document + page) | 0.761 | **0.824** |
+| Document hit rate | 95.4% | **97.9%** |
+| Page hit rate | 90.4% | **94.2%** |
+| MRR (document + page) | 0.765 | **0.816** |
 
 ### Answer evaluation (RAGAS with an LLM judge)
 
@@ -372,17 +411,18 @@ python eval/run_eval.py --run haiku_100 --sample --budget 0.80
 
 ## 12. Stage 9: Testing
 
-`pytest -v` runs **91 unit tests** offline in about 20–40 seconds with no API calls. `tests/conftest.py` provides a 3-chunk in-memory ChromaDB collection and a fake embedder; LLM behaviour is replaced by a scripted fake chat model (or LangChain's `FakeListChatModel`) that returns pre-written replies, including bad citations, unknown tools, malformed output and outages. The same tests run in GitHub Actions on every push.
+`pytest -v` runs **109 unit tests** offline in under a minute with no API calls. `tests/conftest.py` provides a 3-chunk in-memory ChromaDB collection and a fake embedder; LLM behaviour is replaced by a scripted fake chat model (or LangChain's `FakeListChatModel`) that returns pre-written replies, including bad citations, unknown tools, malformed output and outages. The same tests run in GitHub Actions on every push.
 
 | File | Tests | Protects |
 | --- | --- | --- |
+| `test_chunker.py` | 17 | Clause starts, ToC / case / cross-reference guards, whole-clause packing, breadcrumbs, sentence-level split, abbreviations, sentence overlap, continuation labels, exact offsets and page ranges, size limit, cache versioning |
 | `test_verifier.py` | 13 | Source IDs, wrong pages, missing citations, formatting tolerance, one bad citation fails the answer |
 | `test_llm_provider.py` | 13 | Providers, missing keys, fallback, circuit breaker, parse retry, tool binding, LCEL chain |
 | `test_service.py` | 13 | Router, escalation, outage handling, response contract, latency and call counts |
 | `test_agent.py` | 12 | Step budget, per-turn tool cap, unknown tools, evidence isolation, PII redaction, parse recovery |
 | `test_privacy.py` | 10 | PII redaction cases; regulatory text untouched |
 | `test_tools.py` | 8 | The four agent tools |
-| `test_indexing_pipeline.py` | 7 | Change detection and rebuild rules |
+| `test_indexing_pipeline.py` | 8 | Change detection (files, strategy, model, chunker version) and rebuild rules |
 | `test_query_pipeline.py` | 6 | Fast path, rewrite and retry, refusal, PII before search |
 | `test_retriever.py` | 4 | Hybrid search, RRF, tokenisation, filters |
 | `test_app.py` | 5 | Streamlit UI via `AppTest`: page load, answer with metrics, routing mode, numbered citations and Sources list, Documents tab with download |
@@ -463,7 +503,7 @@ rbi-regulatory-rag-agent/
     run_eval.py                RAGAS evaluation (Claude Haiku judge)
     generate_golden_set.py, validate_golden_set.py
     results/<run>/             per-run answers, scores, summaries (gitignored)
-  tests/                       91 offline unit tests
+  tests/                       109 offline unit tests
   regulatory_corpus/           the 48 PDFs
   cache/                       index, caches, manifest, audit log (gitignored)
 ```
@@ -509,7 +549,7 @@ developer: git commit + git push to main
       │
       ▼
 GitHub Actions (.github/workflows/build.yml) on GitHub's free runner
-  job "test":            install dependencies ─▶ pytest (91 tests)
+  job "test":            install dependencies ─▶ pytest (109 tests)
   job "build-and-push":  docker build (installs deps, downloads the model, builds the index)
                          ─▶ push image to rbiragsk2026.azurecr.io/rbi-rag-agent:<commit-sha> and :latest
       │

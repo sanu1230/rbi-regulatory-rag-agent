@@ -39,9 +39,7 @@ def get_structure_aware_chunk_spans(full_text: str) -> list[tuple[int, int]]:
         else:
             spans.extend(
                 (abs_start, abs_end)
-                for _, abs_start, abs_end in structure_aware._split_fixed(
-                    body, char_start, structure_aware.BODY_BUDGET, structure_aware.CHUNK_OVERLAP
-                )
+                for _, abs_start, abs_end in structure_aware._split_oversized(group_text, char_start)
             )
     return spans
 

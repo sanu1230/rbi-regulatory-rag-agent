@@ -27,6 +27,10 @@ from rbi_regulatory_rag_agent.core.chunker.common import (
     CHUNK_OVERLAP,
 )
 
+# Bump whenever the splitting logic changes: cached chunks and the index are then rebuilt.
+# 2 = natural-break fallback for over-long clauses + wrapped cross-reference guard.
+CHUNKER_VERSION = "2"
+
 BREADCRUMB_RESERVE = 200  # headroom reserved for the prepended heading breadcrumb
 BODY_BUDGET = MAX_CHUNK_SIZE - BREADCRUMB_RESERVE
 
@@ -56,37 +60,117 @@ _BOUNDARY_PATTERNS = [_HEADING_RE, _DECIMAL_CLAUSE_RE, _SIMPLE_NUMBERED_RE, _LET
 # triggering line itself.
 _TOC_SIGNAL_RE = re.compile(r"(\.{4,}\s*\d{1,4}\s*$)|(^\d{1,4}\s*$)", re.MULTILINE)
 
+# A cross-reference that word-wraps ("...as assigned to it in clause" / "(p) of sub-section (1)...",
+# "...as provided in Rule" / "114H.") puts a clause-like number at a line start mid-sentence.
+# If the previous line ends with a reference word, the number belongs to that sentence.
+_XREF_TAIL_RE = re.compile(
+    r"\b(?:clauses?|sub-clauses?|sections?|sub-sections?|paragraphs?|paras?|rules?|regulations?|items?|"
+    r"chapters?|annex(?:ure)?s?)\s*$", re.IGNORECASE)
+
 
 def _is_heading_line(line: str) -> bool:
     return bool(_HEADING_RE.match(line))
 
 
-def _is_boundary_line(line: str, lookahead: str = "") -> bool:
+def _is_boundary_line(line: str, lookahead: str = "", previous: str = "") -> bool:
     if _TOC_SIGNAL_RE.search(line) or _TOC_SIGNAL_RE.search(lookahead):
+        return False
+    if previous and _XREF_TAIL_RE.search(previous) and not _HEADING_RE.match(line):
         return False
     return any(pattern.match(line) for pattern in _BOUNDARY_PATTERNS)
 
 
-def _split_fixed(text: str, base_offset: int, chunk_size: int, overlap: int) -> list[tuple[str, int, int]]:
-    """Splits text into size-bounded pieces, snapping to word boundaries.
-    Returns (piece_text, abs_char_start, abs_char_end), with positions translated
-    back into the full document's offset space via base_offset. True last resort,
-    only used when a single clause-level unit is itself still oversized."""
-    pieces = []
-    start = 0
-    while start < len(text):
-        end = min(start + chunk_size, len(text))
-        if end < len(text):
-            space = text.rfind(" ", start, end)
-            if space > start:
-                end = space
-        pieces.append((text[start:end], base_offset + start, base_offset + end))
-        if end >= len(text):
-            # Reached the end of the text — stop, instead of re-emitting an
-            # ever-shrinking tail slice (start+1, start+2, ...) each time this
-            # last window is re-approached.
+# ---------------------------------------------------------------------------
+# Fallback for ONE clause that is longer than the chunk budget on its own.
+# Cut points, most preferred first (a cut never falls mid-sentence unless a single
+# sentence is itself longer than the budget):
+#   1. a line ending with "." ":" or ";"   (paragraph proxy: ingest keeps PDF line breaks, not blank lines)
+#   2. a sentence end: ". " followed by a capital letter, "(" or a quote, not after an abbreviation
+#   3. a semicolon inside a line (long provisos are often semicolon lists)
+#   4. a space (last resort, for one sentence longer than the budget)
+# Each continuation piece starts with the previous piece's last full sentence (if short) and is
+# labelled with the clause number, e.g. "5.12 (continued): ...".
+# ---------------------------------------------------------------------------
+LABEL_RESERVE = 40                    # room for "5.12 (continued): "
+PIECE_BUDGET = BODY_BUDGET - LABEL_RESERVE
+MIN_PIECE = int(PIECE_BUDGET * 0.4)   # never cut so early that a tiny piece is produced
+SENTENCE_OVERLAP_MAX = 300            # carry the previous last sentence only if it is this short
+
+_ABBREVIATIONS = {
+    "rs", "no", "nos", "sr", "viz", "ie", "eg", "etc", "ltd", "co", "pvt", "dr", "mr", "ms", "mrs", "st", "vs",
+    "art", "cl", "para", "paras", "sec", "secs", "fig", "govt", "dept", "ref", "approx", "max", "min", "rbi",
+}
+_LINE_END_RE = re.compile(r"[.;:][\"'”’)\]]*\n")
+_SENTENCE_END_RE = re.compile(r"\.[\"'”’)\]]*\s+(?=[A-Z(\"“‘])")
+_SEMICOLON_RE = re.compile(r";\s+")
+_SPACE_RE = re.compile(r"\s+")
+
+
+def _is_abbreviation(text: str, dot_pos: int) -> bool:
+    """True if the '.' at dot_pos ends an abbreviation ("Rs.", "No.", "i.e.") or a single letter/number."""
+    word = re.search(r"([A-Za-z.]+)$", text[max(0, dot_pos - 8):dot_pos])
+    if not word:
+        return text[dot_pos - 1:dot_pos].isdigit()       # "5." inside a sentence is a number, not an end
+    token = word.group(1).replace(".", "").lower()
+    return token in _ABBREVIATIONS or len(token) == 1
+
+
+def _cut_points(text: str) -> list[list[int]]:
+    """Candidate cut positions (index just after the break) for each priority level."""
+    sentence = [m.end() for m in _SENTENCE_END_RE.finditer(text) if not _is_abbreviation(text, m.start())]
+    return [
+        [m.end() for m in _LINE_END_RE.finditer(text)],
+        sentence,
+        [m.end() for m in _SEMICOLON_RE.finditer(text)],
+        [m.end() for m in _SPACE_RE.finditer(text)],
+    ]
+
+
+def _clause_label(text: str) -> str:
+    """The clause's own number from its first line ("5.12", "(a)", "Query 4"), or '' if none."""
+    first = text.lstrip().split("\n", 1)[0]
+    for pattern in _BOUNDARY_PATTERNS:
+        m = pattern.match(first)
+        if m and not _HEADING_RE.match(first):
+            return m.group(0).strip()
+    return ""
+
+
+def _split_oversized(text: str, base_offset: int) -> list[tuple[str, int, int]]:
+    """Split ONE over-long clause at natural breaks. Returns (piece_text, abs_start, abs_end);
+    positions are in the full document's offset space (base_offset = the clause's start)."""
+    lead = len(text) - len(text.lstrip())
+    end_all = len(text.rstrip())
+    levels = _cut_points(text)
+    sentence_starts = sorted(set(levels[0] + levels[1]))
+    label = _clause_label(text)
+
+    pieces, start = [], lead
+    while start < end_all:
+        if end_all - start <= PIECE_BUDGET:
+            cut = end_all
+        else:
+            window_lo, window_hi = start + MIN_PIECE, start + PIECE_BUDGET
+            cut = None
+            for positions in levels:                       # highest-priority level with a cut in the window
+                inside = [p for p in positions if window_lo <= p <= window_hi]
+                if inside:
+                    cut = inside[-1]
+                    break
+            if cut is None:                                # no whitespace at all: hard cut
+                cut = window_hi
+        piece = text[start:cut].strip()
+        if piece:
+            if pieces and label:
+                piece = f"{label} (continued): {piece}"
+            pieces.append((piece, base_offset + start, base_offset + cut))
+        if cut >= end_all:
             break
-        start = max(end - overlap, start + 1)
+        # Next piece starts at the last full sentence of this one, if short, so context carries over.
+        prev = [p for p in sentence_starts if start < p < cut and cut - p <= SENTENCE_OVERLAP_MAX]
+        start = prev[-1] if prev else cut
+        while start < end_all and text[start].isspace():
+            start += 1
     return pieces
 
 
@@ -100,7 +184,8 @@ def _find_clause_boundaries(full_text: str) -> list[tuple[int, bool, str]]:
     offset = 0
     for i, line in enumerate(stripped_lines):
         lookahead = "\n".join(stripped_lines[i + 1 : i + 3])
-        if _is_boundary_line(line, lookahead):
+        previous = stripped_lines[i - 1] if i else ""
+        if _is_boundary_line(line, lookahead, previous):
             boundaries.append((offset, _is_heading_line(line), line))
         offset += len(raw_lines[i])
 
@@ -170,8 +255,8 @@ def split_text(full_text: str, offset_map: list[tuple[int, int]]) -> list[tuple[
         if len(body) <= BODY_BUDGET:
             pieces = [(body, char_start, char_end)]
         else:
-            # One pathologically long clause on its own — true last resort.
-            pieces = _split_fixed(body, char_start, BODY_BUDGET, CHUNK_OVERLAP)
+            # One clause longer than the budget on its own: split it at natural breaks.
+            pieces = _split_oversized(group_text, char_start)
 
         for piece_text, abs_start, abs_end in pieces:
             chunk_text = f"{heading}: {piece_text}" if heading else piece_text
@@ -217,7 +302,7 @@ def chunk_document(records_for_one_doc: list[PageRecorder], pdf_path: Path) -> l
 def chunk_corpus(records: list[PageRecorder], folder: Path, cache_file: Path) -> list[Chunk]:
     """Chunk every ingested document and return a flat list of all chunks."""
     cached = load_cache(cache_file)
-    if cached is not None and chunk_cache_is_valid(cached, folder):
+    if cached is not None and chunk_cache_is_valid(cached, folder, cache_file, CHUNKER_VERSION):
         print("Loaded chunks from cache (structure_aware).")
         return cached
 
@@ -234,7 +319,7 @@ def chunk_corpus(records: list[PageRecorder], folder: Path, cache_file: Path) ->
         chunks.extend(chunk_document(pages, pdf_path))
 
     validate_chunks(chunks)
-    save_cache(chunks, cache_file)
+    save_cache(chunks, cache_file, CHUNKER_VERSION)
 
     return chunks
 
@@ -249,7 +334,8 @@ chunk_corpus(records, folder, cache_file)
             ├── _find_clause_boundaries(full_text)      [regex: heading/decimal/lettered/FAQ line starts]
             ├── _build_atomic_units(...)                [slice between boundaries, track breadcrumb]
             ├── _merge_units(...)                       [pack units up to MAX_CHUNK_SIZE, never split one]
-            └── _split_fixed(...)                       [true last resort: one oversized unit]
+            └── _split_oversized(...)                   [one clause over budget: cut at line end > sentence
+                                                         end > semicolon > word; sentence overlap; "(continued)"]
 ├── validate_chunks(chunks)
 └── save_cache(chunks, cache_file)   /  load_cache(cache_file) checked at the top of chunk_corpus
 """
