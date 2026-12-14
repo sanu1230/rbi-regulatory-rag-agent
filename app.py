@@ -66,6 +66,17 @@ def document_library() -> list[dict]:
     return docs
 
 
+@st.cache_resource
+def start_telemetry() -> bool:
+    """Azure: send logs, warnings, exceptions and outgoing HTTP calls to Application Insights (once per process).
+    Active only when APPLICATIONINSIGHTS_CONNECTION_STRING is set (Container Apps sets it); a no-op locally."""
+    if not os.getenv("APPLICATIONINSIGHTS_CONNECTION_STRING"):
+        return False
+    from azure.monitor.opentelemetry import configure_azure_monitor
+    configure_azure_monitor()
+    return True
+
+
 @st.cache_resource(show_spinner="Loading the index and models (first start only, about 20s)...")
 def get_service():
     import rbi_regulatory_rag_agent.service as svc
@@ -196,6 +207,7 @@ def documents_tab() -> None:
 def main() -> None:
     st.title("RBI Regulatory RAG Agent")
     st.caption("Ask about RBI regulations. Answers are cited and verified against the source documents.")
+    start_telemetry()
 
     try:
         service = get_service()

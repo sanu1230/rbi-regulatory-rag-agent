@@ -50,3 +50,5 @@ EVAL_SET_FULL_PATH = Path(__file__).resolve().parent.parent.parent / "eval" / "g
 VECTOR_BACKEND = os.getenv("VECTOR_BACKEND", "chroma")  # "chroma" | "azure_search"
 AZURE_SEARCH_ENDPOINT = os.getenv("AZURE_SEARCH_ENDPOINT", "")
 AZURE_SEARCH_INDEX = os.getenv("AZURE_SEARCH_INDEX", "rbi-compliance-chunks")
+if VECTOR_BACKEND == "azure_search":  # own manifest, so an Azure build never overwrites the local Chroma one
+    INDEX_MANIFEST_PATH = INDEX_MANIFEST_PATH.with_name("pipeline_run_manifest_azure.json")

@@ -1,6 +1,6 @@
 # RBI Regulatory RAG Agent - Streamlit app image.
-# Self-contained: the image builds its own search index from the corpus PDFs at build time, so it can be
-# built anywhere from the repository alone (GitHub Actions, a laptop, a cloud builder). No local cache needed.
+# Azure version: retrieval uses Azure AI Search, so no index is built into the image. Settings and keys
+# (VECTOR_BACKEND, AZURE_SEARCH_*, GROQ_API_KEY ...) are passed by Azure Container Apps at runtime.
 
 FROM python:3.11-slim
 
@@ -24,11 +24,9 @@ RUN pip install --no-deps -e .
 # Download the embedding model at build time, not on first request.
 RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-small-en-v1.5')"
 
-# Build the index (ingest -> chunk -> embed -> ChromaDB -> manifest) inside the image.
-# No LLM or API key is used here. Intermediate caches are removed afterwards to keep the image smaller.
-COPY regulatory_corpus ./regulatory_corpus
-RUN python -m rbi_regulatory_rag_agent.indexing_pipeline --force \
-    && rm -f cache/ingest_cache.json cache/chunks_cache_*.json cache/embeddings_cache_*.json
+# Azure: index lives in Azure AI Search; only the 6 indexed PDFs are copied for the Documents tab.
+# Copied from regulatory_corpus (in git) by prefix 01, 02, 04, 05, 06, 08, so the CI build can find them.
+COPY regulatory_corpus/0[124568]_*.pdf ./regulatory_corpus/
 
 COPY app.py ./
 

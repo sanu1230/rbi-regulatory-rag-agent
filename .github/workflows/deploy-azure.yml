@@ -1,0 +1,86 @@
+# CD for the Azure version (branch "azure"): run the tests, build the image on GitHub's runner, push it to
+# Azure Container Registry, then point the Container App at the new image (Container Apps makes a new revision).
+#
+# Login is OIDC (federated identity): GitHub issues a short-lived token for this repo + branch, Azure trusts it
+# for the app registration gh-rbi-rag-deploy. No Azure password or key is stored in GitHub.
+#
+# Repository variables (Settings > Secrets and variables > Actions > Variables), all identifiers, not secrets:
+#   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID   who logs in (app registration gh-rbi-rag-deploy)
+#   AZURE_RESOURCE_GROUP, ACR_NAME, CONTAINER_APP_NAME          where to push and deploy
+
+name: Deploy to Azure
+
+on:
+  push:
+    branches: [azure]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "infra/**"                  # infrastructure changes are deployed with Bicep, not by this workflow
+      - "azure_deployment_steps.csv"
+  workflow_dispatch:                # manual run from the Actions tab
+
+permissions:
+  id-token: write                   # allows the job to request the OIDC token that azure/login exchanges
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies (CPU-only PyTorch)
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install -r requirements.txt
+          pip install --no-deps -e .
+
+      - name: Run unit tests (offline, no API keys)
+        run: pytest -q
+
+  build-push-deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ${{ vars.ACR_NAME }}.azurecr.io/rbi-rag-agent
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Log in to Azure (OIDC, no stored password)
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Log in to Azure Container Registry (uses the Azure login above, role AcrPush)
+        run: az acr login --name ${{ vars.ACR_NAME }}
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build and push the image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Deploy the new image to Container Apps
+        run: |
+          az extension add --name containerapp --upgrade --only-show-errors
+          if az containerapp show -g "${{ vars.AZURE_RESOURCE_GROUP }}" -n "${{ vars.CONTAINER_APP_NAME }}" -o none 2>/dev/null; then
+            az containerapp update -g "${{ vars.AZURE_RESOURCE_GROUP }}" -n "${{ vars.CONTAINER_APP_NAME }}" \
+              --image "$IMAGE:${{ github.sha }}" --query properties.latestRevisionName -o tsv
+          else
+            echo "Container App not created yet. Run Bicep phase 2 with containerImage=$IMAGE:${{ github.sha }}"
+          fi
