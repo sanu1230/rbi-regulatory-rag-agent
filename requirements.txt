@@ -31,3 +31,6 @@ langsmith>=0.16.2
 
 # Testing
 pytest>=9.2.0
+
+# Cloud Azure
+azure-search-documents>=11.6.0

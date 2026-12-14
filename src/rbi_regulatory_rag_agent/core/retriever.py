@@ -172,6 +172,8 @@ def search(query: str, collection: chromadb.Collection, model: SentenceTransform
     """Retrieve the top_k chunks for a query (hybrid by default), then validate them."""
     if mode == "dense" or not _simple_where(where):
         retrieved = retrieve(collection, embed_query(query, model), top_k, where)
+    elif mode == "hybrid" and hasattr(collection, "hybrid_query"):
+        retrieved = collection.hybrid_query(query, embed_query(query, model), top_k, where, HYBRID_CANDIDATES)
     elif mode == "hybrid":
         candidates = max(top_k, HYBRID_CANDIDATES)
         dense = retrieve(collection, embed_query(query, model), min(candidates, collection.count()), where)

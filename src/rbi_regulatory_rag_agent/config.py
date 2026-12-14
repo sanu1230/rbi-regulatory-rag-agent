@@ -1,6 +1,9 @@
 # config.py
 import os
 from pathlib import Path
+from dotenv import load_dotenv
+
+load_dotenv()
 
 DATA_FOLDER = Path(__file__).resolve().parent.parent.parent / "regulatory_corpus"
 CACHE_PATH = Path(__file__).resolve().parent.parent.parent / "cache" / "ingest_cache.json"
@@ -43,3 +46,7 @@ GOVERNANCE_LOG_PATH = Path(__file__).resolve().parent.parent.parent / "cache" / 
 EVAL_SET_PATH = Path(__file__).resolve().parent.parent.parent / "eval" / "golden_qa.xlsx"
 EVAL_SET_FULL_PATH = Path(__file__).resolve().parent.parent.parent / "eval" / "golden_qa_full.xlsx"  # 240 Q, 5 per PDF
 
+# Azure Search configuration
+VECTOR_BACKEND = os.getenv("VECTOR_BACKEND", "chroma")  # "chroma" | "azure_search"
+AZURE_SEARCH_ENDPOINT = os.getenv("AZURE_SEARCH_ENDPOINT", "")
+AZURE_SEARCH_INDEX = os.getenv("AZURE_SEARCH_INDEX", "rbi-compliance-chunks")

@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass, field
 
 import chromadb
 
-from rbi_regulatory_rag_agent.config import VECTOR_STORE_PATH, VECTOR_COLLECTION_NAME, EMBEDDING_MODEL_NAME
+from rbi_regulatory_rag_agent.config import VECTOR_STORE_PATH, VECTOR_COLLECTION_NAME, EMBEDDING_MODEL_NAME, VECTOR_BACKEND
 from rbi_regulatory_rag_agent.core.embedder import load_model
 from rbi_regulatory_rag_agent.core.privacy import redact_pii
 from rbi_regulatory_rag_agent.core.verifier import REFUSAL_MESSAGE
@@ -28,6 +28,7 @@ from rbi_regulatory_rag_agent.query_pipeline import QueryPipeline, build_graph a
 from rbi_regulatory_rag_agent.agent.agent import RegulatoryAgent, build_graph as build_agent_graph
 from rbi_regulatory_rag_agent.agent.tools import build_tools, evidence_from_messages
 from rbi_regulatory_rag_agent.indexing_pipeline import index_status
+
 
 MODES = ("auto", "query_pipeline", "agent")
 UNAVAILABLE_MESSAGE = (
@@ -61,9 +62,11 @@ class AskResponse:
     def to_dict(self) -> dict:
         return asdict(self)
 
-
 def load_index():
     """Open the already-built collection and load the embedding model once (read-only)."""
+    if VECTOR_BACKEND == "azure_search":
+        from rbi_regulatory_rag_agent.core.azure_search_store import open_azure_collection
+        return open_azure_collection(), load_model(EMBEDDING_MODEL_NAME)
     client = chromadb.PersistentClient(path=str(VECTOR_STORE_PATH))
     collection = client.get_collection(VECTOR_COLLECTION_NAME)  # raises if never built
     if collection.count() == 0:

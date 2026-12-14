@@ -22,6 +22,7 @@ from rbi_regulatory_rag_agent.config import (
     DATA_FOLDER, CACHE_PATH, CHUNKS_CACHE_PATH, CHUNKS_CACHE_PATH_LLAMAINDEX, CHUNKER_STRATEGY,
     EMBEDDINGS_CACHE_PATH, EMBEDDINGS_CACHE_PATH_LLAMAINDEX, EMBEDDING_MODEL_NAME,
     VECTOR_STORE_PATH, VECTOR_COLLECTION_NAME, INDEX_MANIFEST_PATH, LLM_MODEL_NAME,
+    VECTOR_BACKEND, AZURE_SEARCH_ENDPOINT, AZURE_SEARCH_INDEX
 )
 from rbi_regulatory_rag_agent.core.ingest import ingest_corpus
 from rbi_regulatory_rag_agent.core.chunker import structure_aware, llamaindex_recursive
@@ -128,7 +129,11 @@ def build_index(strategy: str = CHUNKER_STRATEGY):
     print(f"Total Chunks ({strategy}) : {len(chunks)}\n")
 
     embeddings = embed_corpus(chunks, embeddings_cache_path, EMBEDDING_MODEL_NAME)
-    collection = store_corpus(embeddings, chunks, VECTOR_STORE_PATH, VECTOR_COLLECTION_NAME)
+    if VECTOR_BACKEND == "azure_search":
+        from rbi_regulatory_rag_agent.core.azure_search_store import store_corpus_azure
+        collection = store_corpus_azure(embeddings, chunks, AZURE_SEARCH_ENDPOINT, AZURE_SEARCH_INDEX)
+    else:
+        collection = store_corpus(embeddings, chunks, VECTOR_STORE_PATH, VECTOR_COLLECTION_NAME)
     print(f"Vector-store records : {collection.count()}")
     write_manifest(strategy, records, chunks, embeddings, collection.count())
     return records, chunks, embeddings, collection
@@ -150,6 +155,8 @@ def write_manifest(strategy, records, chunks, embeddings, vector_count, path: Pa
         "chunk_count": len(chunks),
         "embedding_count": len(embeddings),
         "vector_store_collection": VECTOR_COLLECTION_NAME,
+        "vector_backend": VECTOR_BACKEND,
+        "azure_search_index": AZURE_SEARCH_INDEX if VECTOR_BACKEND == "azure_search" else None,
         "vector_store_record_count": vector_count,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
