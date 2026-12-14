@@ -4,7 +4,7 @@
 //
 // Deploy in two phases (the app needs an image in the registry before it can be created):
 //   1. without containerImage            -> registry, identity, environment, CI role assignments
-//   2. CI pushes the image, then run again with containerImage=<registry>/rbi-rag-agent:<sha> and groqApiKey
+//   2. CI pushes the image, then run again with containerImage=<registry>/rbi-rag-agent:<sha> and anthropicApiKey
 
 targetScope = 'resourceGroup'
 
@@ -18,8 +18,8 @@ param prefix string = 'rbirag'
 param containerImage string = ''
 
 @secure()
-@description('Groq API key, stored as a Container Apps secret. Needed only when containerImage is set.')
-param groqApiKey string = ''
+@description('Anthropic API key (Claude Haiku answers), stored as a Container Apps secret. Needed only with containerImage.')
+param anthropicApiKey string = ''
 
 @description('Object ID of the GitHub Actions service principal (OIDC). Empty = no CI role assignments.')
 param ciPrincipalId string = ''
@@ -203,8 +203,8 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (!empty(containerImag
       ]
       secrets: [
         {
-          name: 'groq-api-key'
-          value: groqApiKey
+          name: 'anthropic-api-key'
+          value: anthropicApiKey
         }
         {
           name: 'search-query-key'
@@ -230,8 +230,9 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (!empty(containerImag
             { name: 'AZURE_SEARCH_ENDPOINT', value: 'https://${search.name}.search.windows.net' }
             { name: 'AZURE_SEARCH_INDEX', value: searchIndexName }
             { name: 'AZURE_SEARCH_KEY', secretRef: 'search-query-key' }
-            { name: 'GROQ_API_KEY', secretRef: 'groq-api-key' }
-            { name: 'PRIMARY_LLM_PROVIDER', value: 'groq' }
+            { name: 'ANTHROPIC_API_KEY', secretRef: 'anthropic-api-key' }
+            { name: 'PRIMARY_LLM_PROVIDER', value: 'anthropic' }
+            { name: 'LLM_MODEL_NAME', value: 'claude-haiku-5-5' }
             { name: 'FALLBACK_LLM_PROVIDER', value: 'none' }
             { name: 'DAILY_QUESTION_LIMIT', value: '50' }
             { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', secretRef: 'appinsights-connection' }
